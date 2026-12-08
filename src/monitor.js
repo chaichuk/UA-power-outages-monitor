@@ -454,10 +454,11 @@ function transformYasnoFormat(yasnoRaw) {
 
     for (const dayKey of ["today", "tomorrow"]) {
       const dayInfo = daysData[dayKey];
-      if (!dayInfo || !dayInfo.date) continue;
+      if (!dayInfo || !dayInfo.date || dayInfo.status === "WaitingForSchedule") continue;
 
       if (dayInfo.status === "EmergencyShutdowns") {
         isEmergency = true;
+        continue;
       }
 
       const dateStr = dayInfo.date.substring(0, 10);
@@ -739,7 +740,7 @@ async function run() {
   const yasnoKyivRaw = await getYasnoData(YASNO_KYIV_URL, "Kyiv");
   if (yasnoKyivRaw) {
     const { schedule, emergency } = transformYasnoFormat(yasnoKyivRaw);
-    if (Object.keys(schedule).length > 0) {
+    if (Object.keys(schedule).length > 0 || emergency) {
       console.log(`✅ Success Yasno Kyiv (Emergency: ${emergency})`);
       updateGlobalDates(schedule, globalDates);
       processedRegions.push({
@@ -757,7 +758,7 @@ async function run() {
   const yasnoDniproDnemRaw = await getYasnoData(YASNO_DNIPRO_DNEM_URL, "Dnipro DNEM");
   if (yasnoDniproDnemRaw) {
     const { schedule, emergency } = transformYasnoFormat(yasnoDniproDnemRaw);
-    if (Object.keys(schedule).length > 0) {
+    if (Object.keys(schedule).length > 0 || emergency) {
       console.log(`✅ Success Yasno Dnipro DNEM (Emergency: ${emergency})`);
       updateGlobalDates(schedule, globalDates);
       processedRegions.push({
@@ -775,7 +776,7 @@ async function run() {
   const yasnoDniproCekRaw = await getYasnoData(YASNO_DNIPRO_CEK_URL, "Dnipro CEK");
   if (yasnoDniproCekRaw) {
     const { schedule, emergency } = transformYasnoFormat(yasnoDniproCekRaw);
-    if (Object.keys(schedule).length > 0) {
+    if (Object.keys(schedule).length > 0 || emergency) {
       console.log(`✅ Success Yasno Dnipro CEK (Emergency: ${emergency})`);
       updateGlobalDates(schedule, globalDates);
       processedRegions.push({
