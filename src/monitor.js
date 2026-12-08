@@ -18,6 +18,7 @@ import {
   ZAKARPATTIA_JSON_URL,
   ZAPORIZHZHIA_JSON_URL,
   ZHYTOMYR_JSON_URL,
+  VINNYTSIA_JSON_URL,
   YASNO_KYIV_URL,
   YASNO_DNIPRO_DNEM_URL,
   YASNO_DNIPRO_CEK_URL,
@@ -703,6 +704,13 @@ async function run() {
       name_ua: "Житомирська область",
       name_ru: "Житомирская область",
       name_en: "Zhytomyr Region"
+    },
+    {
+      id: "vinnitska-oblast",
+      url: VINNYTSIA_JSON_URL,
+      name_ua: "Вінницька область",
+      name_ru: "Винницкая область",
+      name_en: "Vinnytsia Region"
     }
   ];
 
