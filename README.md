@@ -29,7 +29,7 @@
 - Закарпатська область
 - Запорізька область
 - Житомирська область
-- Вінницька область (джерело: [gpv-voe-vinnytsia](https://github.com/vn-progr/gpv-voe-vinnytsia) від [vn-progr](https://github.com/vn-progr))
+- Вінницька область: «сьогодні» — з 12 публічних Telegram-каналів Вінницяобленерго (`t.me/voe_turn_<черга>`), «завтра» та запасне джерело — [gpv-voe-vinnytsia](https://github.com/vn-progr/gpv-voe-vinnytsia) від [vn-progr](https://github.com/vn-progr)
 - Чернівецька область (Telegram web)
 
 ## 🛡️ Відмовостійкість (Hybrid Failover Architecture)

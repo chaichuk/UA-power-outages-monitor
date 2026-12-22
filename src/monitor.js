@@ -24,6 +24,7 @@ import {
   YASNO_DNIPRO_CEK_URL,
   CHERNIVTSI_URL
 } from "./constants.js"
+import { getVinnytsiaTelegramSchedule, mergeSchedules } from "./vinnytsia.js"
 
 // --- КОНФІГУРАЦІЯ РЕГІОНІВ (ДТЕК - ОБЛАСТІ) ---
 const DTEK_REGIONS = [
@@ -704,15 +705,42 @@ async function run() {
       name_ua: "Житомирська область",
       name_ru: "Житомирская область",
       name_en: "Zhytomyr Region"
-    },
-    {
-      id: "vinnitska-oblast",
-      url: VINNYTSIA_JSON_URL,
-      name_ua: "Вінницька область",
-      name_ru: "Винницкая область",
-      name_en: "Vinnytsia Region"
     }
   ];
+
+  // 2а. ВІННИЦЯ: основне джерело «сьогодні» — Telegram-канали Вінницяобленерго
+  // (voe_turn_<черга>), JSON-парсер gpv-voe-vinnytsia — запасний і для «завтра».
+  try {
+    const { schedule: tgSchedule, fetched } = await getVinnytsiaTelegramSchedule();
+    let jsonSchedule = {};
+    try {
+      const response = await fetch(VINNYTSIA_JSON_URL);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      jsonSchedule = transformToSvitloFormat(await response.json(), "vinnitska-oblast");
+    } catch (e) {
+      console.warn(`⚠️ Vinnytsia JSON fallback: ${e.message}`);
+    }
+    const today = getKyivDate(0);
+    const tgHasToday = Object.values(tgSchedule).some((days) => days[today]);
+    const schedule = tgHasToday
+      ? mergeSchedules(tgSchedule, jsonSchedule)
+      : jsonSchedule;
+    console.log(`ℹ️ Vinnytsia source: ${tgHasToday ? `Telegram (${fetched}/12 channels)` : `JSON (Telegram ${fetched}/12, no data for today)`}`);
+    if (Object.keys(schedule).length > 0) {
+      console.log(`✅ Success Vinnytsia Region`);
+      updateGlobalDates(schedule, globalDates);
+      processedRegions.push({
+        cpu: "vinnitska-oblast",
+        name_ua: "Вінницька область",
+        name_ru: "Винницкая область",
+        name_en: "Vinnytsia Region",
+        schedule,
+        emergency: false
+      });
+    }
+  } catch (e) {
+    console.error(`❌ Error processing Vinnytsia Region: ${e.message}`);
+  }
 
   for (const region of GITHUB_REGIONS) {
     console.log(`🌍 Fetching ${region.name_en}...`);
