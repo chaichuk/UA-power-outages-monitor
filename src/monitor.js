@@ -25,6 +25,7 @@ import {
   CHERNIVTSI_URL
 } from "./constants.js"
 import { getVinnytsiaTelegramSchedule, mergeSchedules } from "./vinnytsia.js"
+import { DTEK_KYIV_CITY_CONFIG, applyYasnoDtekFallback } from "./yasno_fallback.js"
 
 // --- КОНФІГУРАЦІЯ РЕГІОНІВ (ДТЕК - ОБЛАСТІ) ---
 const DTEK_REGIONS = [
@@ -72,19 +73,20 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 // 1. ДТЕК (Playwright) - ВИПРАВЛЕНА ВЕРСІЯ
 async function getDtekRegionInfo(browser, config) {
-  if (!config.city || !config.street || !config.house) {
+  if ((!config.noCity && !config.city) || !config.street || !config.house) {
     console.log(`ℹ️ Skipping DTEK ${config.id}: No address configured.`);
     return null;
   }
 
-  const MAX_RETRIES = 3;
+  const MAX_RETRIES = config.maxRetries || 3;
 
   for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+    let context = null;
     let page = null;
     try {
       console.log(`🌍 Visiting DTEK ${config.id} (Attempt ${attempt}/${MAX_RETRIES})...`);
 
-      const context = await browser.newContext({
+      context = await browser.newContext({
         userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         locale: 'uk-UA'
       });
@@ -166,17 +168,18 @@ async function getDtekRegionInfo(browser, config) {
 
       // Виконуємо AJAX запит
       const info = await page.evaluate(
-        async ({ city, street, house, csrfToken }) => {
+        async ({ city, noCity, street, house, csrfToken }) => {
           const formData = new URLSearchParams();
           formData.append("method", "getHomeNum");
-          formData.append("data[0][name]", "city");
-          formData.append("data[0][value]", city);
-          formData.append("data[1][name]", "street");
-          formData.append("data[1][value]", street);
-          formData.append("data[2][name]", "house");
-          formData.append("data[2][value]", house);
-          formData.append("data[3][name]", "updateFact");
-          formData.append("data[3][value]", new Date().toLocaleString("uk-UA"));
+          const fields = [];
+          if (!noCity) fields.push(["city", city]);
+          fields.push(["street", street]);
+          fields.push(["house", house]);
+          fields.push(["updateFact", new Date().toLocaleString("uk-UA")]);
+          fields.forEach(([name, value], idx) => {
+            formData.append(`data[${idx}][name]`, name);
+            formData.append(`data[${idx}][value]`, value);
+          });
 
           const response = await fetch("/ua/ajax", {
             method: "POST",
@@ -185,7 +188,7 @@ async function getDtekRegionInfo(browser, config) {
           });
           return await response.json();
         },
-        { city: config.city, street: config.street, house: config.house, csrfToken }
+        { city: config.city, noCity: Boolean(config.noCity), street: config.street, house: config.house, csrfToken }
       );
 
       await context.close();
@@ -193,7 +196,8 @@ async function getDtekRegionInfo(browser, config) {
 
     } catch (error) {
       console.warn(`⚠️ Error scraping DTEK ${config.id}: ${error.message}`);
-      if (page) await page.close().catch(() => { });
+      if (context) await context.close().catch(() => { });
+      else if (page) await page.close().catch(() => { });
 
       if (attempt === MAX_RETRIES) {
         console.error(`❌ Failed DTEK ${config.id} giving up.`);
@@ -460,7 +464,9 @@ function transformYasnoFormat(yasnoRaw) {
 
       if (dayInfo.status === "EmergencyShutdowns") {
         isEmergency = true;
-        continue;
+        if (!Array.isArray(dayInfo.slots) || dayInfo.slots.length === 0) {
+          continue;
+        }
       }
 
       const dateStr = dayInfo.date.substring(0, 10);
@@ -585,6 +591,8 @@ async function run() {
   const browser = await chromium.launch({ headless: true });
   const processedRegions = [];
   const globalDates = { today: null, tomorrow: null };
+  const dtekSchedules = {};
+  const dtekEmergencies = {};
 
   // 1. ДТЕК (ОБЛАСТІ)
   try {
@@ -594,6 +602,8 @@ async function run() {
       if (rawInfo) {
         const cleanSchedule = transformToSvitloFormat(rawInfo, config.id);
         const hasSchedule = Object.keys(cleanSchedule).length > 0;
+        if (hasSchedule) dtekSchedules[config.id] = cleanSchedule;
+        dtekEmergencies[config.id] = Boolean(rawInfo.emergency);
 
         // Додаємо регіон, якщо Є графік АБО Є аварійний режим
         if (hasSchedule || rawInfo.emergency) {
@@ -772,56 +782,70 @@ async function run() {
     }
   }
 
-  // 3. YASNO KYIV
-  const yasnoKyivRaw = await getYasnoData(YASNO_KYIV_URL, "Kyiv");
-  if (yasnoKyivRaw) {
-    const { schedule, emergency } = transformYasnoFormat(yasnoKyivRaw);
-    if (Object.keys(schedule).length > 0 || emergency) {
-      console.log(`✅ Success Yasno Kyiv (Emergency: ${emergency})`);
-      updateGlobalDates(schedule, globalDates);
-      processedRegions.push({
-        cpu: "kyiv",
-        name_ua: "Київ",
-        name_ru: "Киев",
-        name_en: "Kyiv",
-        schedule: schedule,
-        emergency: emergency
-      });
-    }
-  }
+  // 3. YASNO (із фолбеком планового графіка з сайтів ДТЕК під час екстрених відключень)
+  const todayDate = getKyivDate(0);
+  const tomorrowDate = getKyivDate(1);
+  const yasnoCalls = [
+    {
+      url: YASNO_KYIV_URL,
+      label: "Kyiv",
+      cpu: "kyiv",
+      names: ["Київ", "Киев", "Kyiv"],
+      getFallback: async () => {
+        const rawInfo = await getDtekRegionInfo(browser, DTEK_KYIV_CITY_CONFIG);
+        if (!rawInfo) return null;
+        return {
+          schedule: transformToSvitloFormat(rawInfo, "kyiv"),
+          emergency: Boolean(rawInfo.emergency),
+          source: "dtek-kem.com.ua",
+        };
+      },
+    },
+    {
+      url: YASNO_DNIPRO_DNEM_URL,
+      label: "Dnipro DNEM",
+      cpu: "dnipro-dnem",
+      names: ["м. Дніпро (ДнЕМ)", "г. Днепр (ДнЭМ)", "Dnipro City (DNEM)"],
+      getFallback: async () => {
+        const schedule = dtekSchedules["dnipropetrovska-oblast"];
+        if (!schedule) return null;
+        return {
+          schedule,
+          emergency: Boolean(dtekEmergencies["dnipropetrovska-oblast"]),
+          source: "dtek-dnem.com.ua",
+        };
+      },
+    },
+    {
+      url: YASNO_DNIPRO_CEK_URL,
+      label: "Dnipro CEK",
+      cpu: "dnipro-cek",
+      names: ["м. Дніпро (ЦЕК)", "г. Днепр (ЦЭК)", "Dnipro City (CEK)"],
+      getFallback: null,
+    },
+  ];
 
-  // 5. YASNO DNIPRO (DNEM)
-  const yasnoDniproDnemRaw = await getYasnoData(YASNO_DNIPRO_DNEM_URL, "Dnipro DNEM");
-  if (yasnoDniproDnemRaw) {
-    const { schedule, emergency } = transformYasnoFormat(yasnoDniproDnemRaw);
+  for (const y of yasnoCalls) {
+    const raw = await getYasnoData(y.url, y.label);
+    const yasnoResult = raw ? transformYasnoFormat(raw) : { schedule: {}, emergency: false };
+    const { schedule, emergency } = await applyYasnoDtekFallback({
+      label: y.label,
+      yasnoRaw: raw,
+      yasnoResult,
+      today: todayDate,
+      tomorrow: tomorrowDate,
+      getFallback: y.getFallback,
+    });
     if (Object.keys(schedule).length > 0 || emergency) {
-      console.log(`✅ Success Yasno Dnipro DNEM (Emergency: ${emergency})`);
+      console.log(`✅ Success Yasno ${y.label} (Emergency: ${emergency})`);
       updateGlobalDates(schedule, globalDates);
       processedRegions.push({
-        cpu: "dnipro-dnem",
-        name_ua: "м. Дніпро (ДнЕМ)",
-        name_ru: "г. Днепр (ДнЭМ)",
-        name_en: "Dnipro City (DNEM)",
-        schedule: schedule,
-        emergency: emergency
-      });
-    }
-  }
-
-  // 6. YASNO DNIPRO (CEK)
-  const yasnoDniproCekRaw = await getYasnoData(YASNO_DNIPRO_CEK_URL, "Dnipro CEK");
-  if (yasnoDniproCekRaw) {
-    const { schedule, emergency } = transformYasnoFormat(yasnoDniproCekRaw);
-    if (Object.keys(schedule).length > 0 || emergency) {
-      console.log(`✅ Success Yasno Dnipro CEK (Emergency: ${emergency})`);
-      updateGlobalDates(schedule, globalDates);
-      processedRegions.push({
-        cpu: "dnipro-cek",
-        name_ua: "м. Дніпро (ЦЕК)",
-        name_ru: "г. Днепр (ЦЭК)",
-        name_en: "Dnipro City (CEK)",
-        schedule: schedule,
-        emergency: emergency
+        cpu: y.cpu,
+        name_ua: y.names[0],
+        name_ru: y.names[1],
+        name_en: y.names[2],
+        schedule,
+        emergency,
       });
     }
   }
@@ -904,8 +928,10 @@ function updateGlobalDates(schedule, globalDates) {
     const dates = new Set();
     Object.values(schedule).forEach(g => Object.keys(g).forEach(d => dates.add(d)));
     const sorted = Array.from(dates).sort();
-    globalDates.today = sorted[0];
-    globalDates.tomorrow = sorted[1];
+    if (sorted.length > 0) {
+      globalDates.today = sorted[0];
+      globalDates.tomorrow = sorted[1];
+    }
   }
 }
 
