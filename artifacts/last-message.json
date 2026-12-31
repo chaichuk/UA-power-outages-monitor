@@ -13881,7 +13881,7 @@
           }
         }
       },
-      "emergency": true
+      "emergency": false
     },
     {
       "cpu": "dnipro-cek",
